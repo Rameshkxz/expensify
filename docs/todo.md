@@ -1,0 +1,3 @@
+- Sidebar customization
+- Recurring expenses: yearly/custom intervals; cron so they post without a visit
+- Budget alerts: read/dismiss state (needs a notifications table)

@@ -1,0 +1,238 @@
+generator client {
+  provider = "prisma-client"
+  output   = "../lib/generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+model Users {
+  id           String       @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  username     String       @unique
+  clerk_id     String       @unique
+  phone_number String?      @unique
+  avatar_url   String?
+  // primary verified email from Clerk; used to match SUPER_ADMIN_EMAILS
+  email        String?
+  role         Roles        @default(USER)
+  // IANA timezone ("Asia/Kathmandu") for "today"/"this month" on the server.
+  // null = not detected yet; the app falls back to Asia/Kathmandu.
+  timezone     String?
+  // the one currency all of this user's amounts are in (no conversion)
+  currency     Currency     @default(NPR)
+  // set when the first-run welcome screen is finished; null = show it
+  onboarded_at DateTime?
+  // set while banned in Clerk (can't sign in); mirrored here for the admin list
+  banned_at    DateTime?
+  created_at   DateTime     @default(now())
+  updated_at   DateTime?
+  expenses     Expenses[]
+  categories   Categories[]
+  debts        Debts[]
+  incomes      Incomes[]
+  budgets      Budgets[]
+  recurring    RecurringExpenses[]
+  auditLogs    AuditLogs[]
+}
+
+model Categories {
+  id         String     @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  name       String
+  color      String?
+  // inactive = hidden from pickers; existing expenses keep it
+  isActive   Boolean    @default(true)
+  created_at DateTime   @default(now())
+  updated_at DateTime?
+  expenses   Expenses[]
+  budgets    Budgets[]
+  recurring  RecurringExpenses[]
+  users      Users      @relation(fields: [userId], references: [id])
+  userId     String     @db.Uuid
+
+  @@unique([userId, name])
+}
+
+// Access levels, lowest to highest. SUPER_ADMIN is only ever granted via
+// the SUPER_ADMIN_EMAILS env var, never from the UI.
+enum Currency {
+  NPR
+  JPY
+}
+
+enum Roles {
+  USER
+  ADMIN
+  SUPER_ADMIN
+}
+
+enum TransactionTypes {
+  CASH
+  ONLINE
+}
+
+model Expenses {
+  id               String           @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  title            String
+  amount           Decimal          @db.Decimal(12, 2)
+  description      String
+  expense_date     DateTime         @default(now())
+  transaction_type TransactionTypes
+  created_at       DateTime         @default(now())
+  updated_at       DateTime?
+  user             Users            @relation(fields: [userId], references: [id])
+  userId           String           @db.Uuid
+  category         Categories?      @relation(fields: [categoryId], references: [id])
+  categoryId       String?          @db.Uuid
+  isDeleted        Boolean          @default(false)
+
+  @@index([userId, isDeleted, expense_date])
+}
+
+// Money received (salary, freelance, gifts...). Kept apart from Expenses so
+// no expense stat/report can accidentally sum income into spending.
+model Incomes {
+  id               String           @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  // free text: "Salary", "Freelance - Acme"; past values are suggested
+  source           String
+  amount           Decimal          @db.Decimal(12, 2)
+  received_on      DateTime
+  transaction_type TransactionTypes
+  note             String?
+  created_at       DateTime         @default(now())
+  updated_at       DateTime?
+  user             Users            @relation(fields: [userId], references: [id])
+  userId           String           @db.Uuid
+
+  @@index([userId, received_on])
+}
+
+// A standing monthly spending limit. Opt-in: nothing references a budget,
+// and "spent" is computed from Expenses on read, never stored.
+// categoryId null = the overall monthly budget (one per user, enforced in
+// actions/budget.ts since Postgres treats NULLs as distinct in @@unique).
+model Budgets {
+  id         String      @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  amount     Decimal     @db.Decimal(12, 2)
+  created_at DateTime    @default(now())
+  updated_at DateTime?
+  user       Users       @relation(fields: [userId], references: [id])
+  userId     String      @db.Uuid
+  // deleting a category drops its budget; expenses are untouched
+  category   Categories? @relation(fields: [categoryId], references: [id], onDelete: Cascade)
+  categoryId String?     @db.Uuid
+
+  @@unique([userId, categoryId])
+}
+
+enum RecurringFrequencies {
+  WEEKLY
+  MONTHLY
+}
+
+// A rule that posts a normal Expense every week/month. Occurrence n falls at
+// start_date + n periods (lib/recurring/schedule.ts); `runs` = how many have
+// been posted, so posting is idempotent and months never drift (31st → 28th
+// → 31st). Posted expenses are ordinary rows; deleting the rule keeps them.
+model RecurringExpenses {
+  id               String               @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  title            String
+  amount           Decimal              @db.Decimal(12, 2)
+  description      String
+  transaction_type TransactionTypes
+  frequency        RecurringFrequencies
+  start_date       DateTime
+  runs             Int                  @default(0)
+  isActive         Boolean              @default(true)
+  created_at       DateTime             @default(now())
+  updated_at       DateTime?
+  user             Users                @relation(fields: [userId], references: [id])
+  userId           String               @db.Uuid
+  category         Categories?          @relation(fields: [categoryId], references: [id], onDelete: SetNull)
+  categoryId       String?              @db.Uuid
+
+  @@index([userId, isActive])
+}
+
+// Who owes whom: BORROWED = I owe them, LENT = they owe me.
+enum DebtDirection {
+  BORROWED
+  LENT
+}
+
+// A loan with simple monthly interest on the outstanding principal.
+// Interest is NOT stored: it's derived from principal, rate, start date and
+// payments whenever the debt is read (see lib/debts/calculate.ts).
+model Debts {
+  id           String         @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  direction    DebtDirection
+  counterparty String
+  principal    Decimal        @db.Decimal(12, 2)
+  // each debt keeps its own currency (no conversion), independent of Users.currency
+  currency     Currency       @default(NPR)
+  // percent per month, e.g. 2.00 = 2% of the outstanding principal monthly
+  monthly_rate Decimal        @db.Decimal(5, 2)
+  start_date   DateTime
+  note         String?
+  created_at   DateTime       @default(now())
+  updated_at   DateTime?
+  user         Users          @relation(fields: [userId], references: [id])
+  userId       String         @db.Uuid
+  payments     DebtPayments[]
+
+  @@index([userId])
+}
+
+// Any amount paid towards a debt. Applied to accrued interest first,
+// then to principal.
+model DebtPayments {
+  id         String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  amount     Decimal  @db.Decimal(12, 2)
+  paid_on    DateTime
+  note       String?
+  created_at DateTime @default(now())
+  debt       Debts    @relation(fields: [debtId], references: [id], onDelete: Cascade)
+  debtId     String   @db.Uuid
+
+  @@index([debtId])
+}
+
+// What an audit entry records. For the admin actions, entityId is the
+// target user's id (docs/SystemDesign.md C4).
+enum AuditAction {
+  EXPENSE_RESTORED
+  EXPENSE_PURGED
+  ROLE_CHANGED
+  EMAIL_CHANGED
+  PASSWORD_RESET
+  USER_BANNED
+  USER_UNBANNED
+  USER_DATA_EXPORTED
+  USER_DELETED
+  DEFAULT_CATEGORY_ADDED
+  DEFAULT_CATEGORY_REMOVED
+}
+
+// Append-only record of sensitive actions: who did what to which record.
+// `details` holds a small snapshot (e.g. title/amount of a purged expense,
+// since the row itself is gone). Never store secrets here.
+model AuditLogs {
+  id         String      @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  action     AuditAction
+  entityId   String      @db.Uuid
+  details    Json?
+  created_at DateTime    @default(now())
+  actor      Users       @relation(fields: [actorId], references: [id])
+  actorId    String      @db.Uuid
+
+  @@index([actorId, created_at])
+  @@index([created_at])
+}
+
+// Categories every new user starts with (copied once, on first sign-in).
+// Editing this list never touches existing users' categories.
+model DefaultCategories {
+  id         String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  name       String   @unique
+  created_at DateTime @default(now())
+}

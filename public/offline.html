@@ -1,0 +1,63 @@
+<!doctype html>
+<!-- Served by public/sw.js when a page can't load. Self-contained: no
+     network is available, so nothing external (fonts, CSS, images). -->
+<html lang="en">
+<head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Offline · Expensify</title>
+    <style>
+        :root {
+            --bg: #FAF9F6;
+            --ink: #1B2B22;
+            --muted: #5B6B62;
+            --accent: #2F6F4E;
+            --on-accent: #FFFFFF;
+        }
+        @media (prefers-color-scheme: dark) {
+            :root {
+                --bg: #0F1512;
+                --ink: #E6ECE8;
+                --muted: #9AA8A0;
+                --accent: #6CC395;
+                --on-accent: #0F1512;
+            }
+        }
+        body {
+            margin: 0;
+            min-height: 100vh;
+            display: grid;
+            place-items: center;
+            padding: 16px;
+            box-sizing: border-box;
+            background: var(--bg);
+            color: var(--ink);
+            font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+            text-align: center;
+        }
+        h1 { font-size: 1.25rem; margin: 0 0 8px; }
+        p { margin: 0 0 20px; color: var(--muted); max-width: 32ch; }
+        button {
+            font: inherit;
+            font-weight: 600;
+            padding: 10px 20px;
+            border: 0;
+            border-radius: 8px;
+            background: var(--accent);
+            color: var(--on-accent);
+            cursor: pointer;
+        }
+    </style>
+</head>
+<body>
+    <main>
+        <h1>You're offline</h1>
+        <p>Expensify needs an internet connection. Your data is safe; reconnect and try again.</p>
+        <button type="button" onclick="location.reload()">Try again</button>
+    </main>
+    <script>
+        // reload by itself as soon as the connection is back
+        addEventListener("online", () => location.reload())
+    </script>
+</body>
+</html>
